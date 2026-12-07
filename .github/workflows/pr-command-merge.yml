@@ -1,6 +1,7 @@
 # Merges PRs labeled "ready-to-merge". Clean PRs are merged (or left to native
 # auto-merge while checks run). PRs with conflicts or failing checks get a headless
-# Claude Code agent (subscription via CLAUDE_CODE_OAUTH_TOKEN). Between attempts the PR waits
+# Claude Code agent (subscription via CLAUDE_CODE_OAUTH_TOKEN), which fixes them locally and pushes once
+# (every push re-runs the repo's whole CI and cancels the run before it). Between attempts the PR waits
 # a random 30–120 minutes, so that PRs marked mergeable together (whose merges conflict with
 # each other) don't all get fixed at once. After MAX_ATTEMPTS, or when the agent gives up, the PR gets "needs-attention" and a WARNING block at the top
 # of its description.
@@ -30,6 +31,10 @@ on:
         required: true
       human_checks:
         description: Comma-separated check names only a human can satisfy (e.g. review gates); the agent ignores them
+        type: string
+        default: ''
+      agent_instructions:
+        description: Repo-specific instructions appended to the merge agent's prompt (e.g. which quick checks to run before pushing)
         type: string
         default: ''
 
@@ -278,21 +283,32 @@ jobs:
 
             Make this PR mergeable without asking anyone, keeping the PR's intent intact.
 
-            1. Conflicts: `git fetch origin ${{ steps.pr.outputs.base }}` and `git merge origin/${{ steps.pr.outputs.base }}`,
-               then resolve the conflicts so that both the PR's change and the base branch's changes survive.
-               Never rebase and never force-push. Commit and push the merge as soon as the conflicts are
-               resolved: do NOT run the full CI, test suite or build locally first (even if the repository's
-               instructions say so). CI runs on GitHub after the push anyway; at most run a quick check on
-               the files you touched.
+            Push once. Every push to the PR starts its whole CI again and cancels the run before it, so do
+            all your work locally and push a single time at the end, with everything in it: the merge of the
+            base branch (if you made one) and every fix. Never push an intermediate state, such as the merge
+            alone before fixing what it broke.
+
+            1. Merge the base branch only when you need it: when the PR has conflicts, or when a failing check
+               is caused by the base branch (something already fixed there, or a clash with a change that landed
+               there). Do not merge it just to bring the PR up to date; CI already tests the PR merged with the
+               base branch. To merge: `git fetch origin ${{ steps.pr.outputs.base }}` and
+               `git merge origin/${{ steps.pr.outputs.base }}`, then resolve the conflicts so that both the PR's
+               change and the base branch's changes survive. Never rebase and never force-push. Do NOT run the
+               full CI, test suite or build locally (even if the repository's instructions say so); at most run
+               quick checks on the files you touched, and the checks named below.
             2. Failing checks: inspect them (`GH_TOKEN=$CHECKS_TOKEN gh pr checks ${{ matrix.pr }}`, `gh run list --branch <head>`,
-               `gh run view <id> --log-failed`) and fix the root cause. Locally, run only the specific failing
-               test, lint or type check to verify your fix, never the whole CI; GitHub re-runs CI after the push.
+               `gh run view <id> --log-failed`) and fix the root cause. Read the job that failed first: an
+               aggregate check that only reports other jobs' results, or jobs that were cancelled, are not the
+               cause. Fix only what failed. Locally, run only the specific failing test, lint or type check to
+               verify your fix, never the whole CI; GitHub re-runs CI after the push.
             3. If a failure is clearly unrelated to this PR and flaky (infrastructure, timeouts, rate limits),
-               re-run it with `gh run rerun <id> --failed` instead of changing code.
+               re-run it with `gh run rerun <id> --failed` instead of changing code, and push nothing.
             4. Never disable, skip, weaken or delete tests or checks, never edit CI configuration to hide a
                failure, never push to ${{ steps.pr.outputs.base }}.
-            5. Commit with clear messages and push to the head branch: `git push origin HEAD:${{ steps.pr.outputs.head }}`.
+            5. Commit with clear messages, then push once to the head branch: `git push origin HEAD:${{ steps.pr.outputs.head }}`.
             6. Do not merge the PR yourself. It is merged automatically once all checks are green.
+
+            ${{ inputs.agent_instructions }}
 
             Finally, write a JSON file to ${{ runner.temp }}/merge-result.json:
             {"status": "fixed" | "rerun" | "give_up", "summary": "<markdown>"}
